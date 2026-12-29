@@ -120,6 +120,27 @@ class SemanticsTest {
     }
 
     @Test
+    void unknownValuesAreCarriedAlong() {
+        assertFaithful("""
+                static class Patterns {
+                    static final int BEFORE = Integer.bitCount(7);
+                    static final java.util.regex.Pattern PATTERN = java.util.regex.Pattern.compile("x");
+                }
+                private static final double[] WEIGHTS = {0.5, 1.5};
+                private static final Runnable ACTION = () -> { };
+                private float ratio;
+                public static double average(int[] a) { int s = 0; for (int v : a) s += v; return (double) s / a.length; }
+                public static int weights(int i) { WEIGHTS[i] *= 2; return i > 0 ? WEIGHTS.length : 5; }
+                public int fields(int x) { ratio = x / 2f; return x > 3 ? 1 : 2; }
+                public static int copied(int n) { double[] d = new double[3]; System.arraycopy(WEIGHTS, 0, d, n, 2); return java.lang.reflect.Array.getLength(d); }
+                public static int reflective(int[] a) { return 10 / java.lang.reflect.Array.getLength(a); }
+                public static double root(int x) { return Math.sqrt(100 / x); }
+                public static Object objects(boolean b) { return b ? Patterns.PATTERN : ACTION; }
+                public static int partialInitializer(int x) { return x / (Patterns.BEFORE - 3 + x); }
+                """);
+    }
+
+    @Test
     void controlFlow() {
         assertFaithful("""
                 public static int table(int x) {

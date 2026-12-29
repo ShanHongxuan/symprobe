@@ -16,8 +16,8 @@ public record PathCase(List<Object> arguments, Prediction prediction) {
     /**
      * Normal return.
      *
-     * @param value a boxed primitive, a primitive array, null (also for {@code void}), or a {@link
-     *     SomeObject}
+     * @param value a boxed primitive, a primitive array, null (also for {@code void}), {@link
+     *     SomeObject} or {@link NotPredicted}
      */
     public record Returns(Object value) implements Prediction {}
 
@@ -43,6 +43,9 @@ public record PathCase(List<Object> arguments, Prediction prediction) {
 
     /** Stands for a returned object whose contents are not compared. */
     public record SomeObject() {}
+
+    /** Stands for a result that the engine does not know, such as a floating-point number. */
+    public record NotPredicted() {}
 
     public boolean isBug() {
         return prediction instanceof Diverges || prediction instanceof Throws t && t.isBug();

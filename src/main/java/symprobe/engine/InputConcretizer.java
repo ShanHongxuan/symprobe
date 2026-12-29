@@ -13,6 +13,7 @@ import symprobe.engine.Outcome.Abandoned;
 import symprobe.engine.Outcome.Returned;
 import symprobe.engine.Outcome.Threw;
 import symprobe.engine.PathCase.Diverges;
+import symprobe.engine.PathCase.NotPredicted;
 import symprobe.engine.PathCase.Prediction;
 import symprobe.engine.PathCase.Returns;
 import symprobe.engine.PathCase.SomeObject;
@@ -20,6 +21,7 @@ import symprobe.engine.PathCase.Throws;
 import symprobe.engine.Value.IntValue;
 import symprobe.engine.Value.LongValue;
 import symprobe.engine.Value.RefValue;
+import symprobe.engine.Value.UnknownValue;
 import symprobe.solver.BitVectors;
 import symprobe.solver.PathCondition;
 import symprobe.solver.PathSolver;
@@ -75,6 +77,9 @@ final class InputConcretizer {
             return new Returns(box(entry.returnType(), BitVectors.evaluate(model, i.expr())));
         } else if (value instanceof LongValue l) {
             return new Returns(BitVectors.evaluate(model, l.expr()));
+        }
+        if (value instanceof UnknownValue) {
+            return new Returns(new NotPredicted());
         }
         RefValue ref = (RefValue) value;
         if (ref.isNull()) {

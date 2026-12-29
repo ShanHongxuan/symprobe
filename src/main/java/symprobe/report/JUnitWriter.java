@@ -12,6 +12,7 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
 import symprobe.engine.PathCase;
+import symprobe.engine.PathCase.NotPredicted;
 import symprobe.engine.PathCase.Returns;
 import symprobe.engine.PathCase.SomeObject;
 import symprobe.engine.PathCase.Throws;
@@ -105,6 +106,8 @@ public final class JUnitWriter {
             return call;
         } else if (value == null) {
             return "assertNull(" + call + ")";
+        } else if (value instanceof NotPredicted) {
+            return "assertDoesNotThrow(() -> " + call + ")";
         } else if (value instanceof SomeObject) {
             return "assertNotNull(" + call + ")";
         } else if (value instanceof Boolean b) {

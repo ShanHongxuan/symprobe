@@ -6,7 +6,9 @@ import com.microsoft.z3.Expr;
 import com.microsoft.z3.Model;
 import java.util.ArrayList;
 import java.util.List;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
 import symprobe.engine.HeapObject.Instance;
@@ -14,6 +16,7 @@ import symprobe.engine.Outcome.Abandoned;
 import symprobe.engine.Outcome.Threw;
 import symprobe.engine.Value.IntValue;
 import symprobe.engine.Value.RefValue;
+import symprobe.engine.Value.UnknownValue;
 import symprobe.program.ProgramModel;
 import symprobe.solver.BitVectors;
 import symprobe.solver.PathSolver;
@@ -323,6 +326,35 @@ final class PathOperations {
             interrupted.retry();
         }
         return started;
+    }
+
+    /**
+     * Gives up on the innermost running static initializer after it reached unsupported code. Fields
+     * that it could still have changed become unknown, so only paths that use them are lost.
+     *
+     * @return false if no static initializer is running
+     */
+    boolean abortInitializer(State s) {
+        int position = s.frames.size() - 1;
+        while (position >= 0 && !s.frames.get(position).initializer) {
+            position--;
+        }
+        if (position < 0) {
+            return false;
+        }
+        ClassNode c = s.frames.get(position).method.owner();
+        s.frames.subList(position, s.frames.size()).clear();
+        for (FieldNode field : c.fields) {
+            String key = c.name + "." + field.name;
+            boolean complete = field.value != null || s.statics.containsKey(key)
+                    && (field.access & Opcodes.ACC_FINAL) != 0 && field.desc.length() == 1;
+            if ((field.access & Opcodes.ACC_STATIC) != 0 && !complete) {
+                int words = field.desc.equals("J") || field.desc.equals("D") ? 2 : 1;
+                s.statics.put(key, new UnknownValue(words, field.desc.length() > 1,
+                        "static field " + key.replace('/', '.')));
+            }
+        }
+        return true;
     }
 
     /** JDK classes outside {@code java.util} depend on native code during initialization. */

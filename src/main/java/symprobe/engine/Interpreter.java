@@ -24,6 +24,7 @@ import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
+import symprobe.engine.HeapObject.FloatingPointArray;
 import symprobe.engine.HeapObject.Instance;
 import symprobe.engine.HeapObject.Opaque;
 import symprobe.engine.HeapObject.PrimitiveArray;
@@ -33,6 +34,7 @@ import symprobe.engine.Outcome.Returned;
 import symprobe.engine.Value.IntValue;
 import symprobe.engine.Value.LongValue;
 import symprobe.engine.Value.RefValue;
+import symprobe.engine.Value.UnknownValue;
 import symprobe.program.MethodCode;
 import symprobe.program.MethodCode.BranchEdge;
 import symprobe.program.ProgramModel;
@@ -83,7 +85,9 @@ final class Interpreter {
                 execute(s, f, insn);
             }
         } catch (UnsupportedFeatureException e) {
-            s.outcome = new Abandoned("unsupported: " + e.getMessage());
+            if (!paths.abortInitializer(s)) {
+                s.outcome = new Abandoned("unsupported: " + e.getMessage());
+            }
         }
     }
 
@@ -98,8 +102,11 @@ final class Interpreter {
             case BIPUSH, SIPUSH -> f.pushInt(bits.intConst(((IntInsnNode) insn).operand));
             case LDC -> loadConstant(s, f, ((LdcInsnNode) insn).cst);
 
-            case ILOAD, LLOAD, ALOAD -> f.push(f.local(((VarInsnNode) insn).var));
-            case ISTORE, LSTORE, ASTORE -> f.setLocal(((VarInsnNode) insn).var, f.pop());
+            case FCONST_0, FCONST_1, FCONST_2 -> f.push(UnknownValue.floatingPoint(1));
+            case DCONST_0, DCONST_1 -> f.push(UnknownValue.floatingPoint(2));
+
+            case ILOAD, LLOAD, ALOAD, FLOAD, DLOAD -> f.push(f.local(((VarInsnNode) insn).var));
+            case ISTORE, LSTORE, ASTORE, FSTORE, DSTORE -> f.setLocal(((VarInsnNode) insn).var, f.pop());
             case IINC -> {
                 IincInsnNode iinc = (IincInsnNode) insn;
                 BitVecExpr old = ((IntValue) f.local(iinc.var)).expr();
@@ -144,7 +151,7 @@ final class Interpreter {
                 }
             }
             case LDIV, LREM -> {
-                if (checkDivisor(s, ((LongValue) f.peek(0)).expr())) {
+                if (checkDivisor(s, f.peekLong(0))) {
                     BitVecExpr b = f.popLong();
                     BitVecExpr a = f.popLong();
                     f.pushLong(opcode == LDIV ? bits.div(a, b) : bits.rem(a, b));
@@ -162,6 +169,11 @@ final class Interpreter {
             case I2B -> f.pushInt(narrow(f.popInt(), Byte.SIZE, true));
             case I2S -> f.pushInt(narrow(f.popInt(), Short.SIZE, true));
             case I2C -> f.pushInt(narrow(f.popInt(), Character.SIZE, false));
+
+            case FADD, FSUB, FMUL, FDIV, FREM -> replaceWithFloat(f, 2, 1);
+            case DADD, DSUB, DMUL, DDIV, DREM -> replaceWithFloat(f, 2, 2);
+            case FNEG, I2F, L2F, D2F -> replaceWithFloat(f, 1, 1);
+            case DNEG, I2D, L2D, F2D -> replaceWithFloat(f, 1, 2);
 
             case GOTO -> f.next = f.method.indexOf(((JumpInsnNode) insn).label);
             case IFEQ, IFNE, IFLT, IFGE, IFGT, IFLE ->
@@ -190,7 +202,7 @@ final class Interpreter {
                 switchOn(s, f.popInt(), lookup.keys, lookup.labels, lookup.dflt, 0);
             }
 
-            case IRETURN, LRETURN, ARETURN -> returnFrom(s, f.pop());
+            case IRETURN, LRETURN, ARETURN, FRETURN, DRETURN -> returnFrom(s, f.pop());
             case RETURN -> returnFrom(s, null);
             case ATHROW -> {
                 RefValue exception = f.popRef();
@@ -209,7 +221,7 @@ final class Interpreter {
             case INVOKEDYNAMIC -> library.invokeDynamic(s, f, (InvokeDynamicInsnNode) insn);
 
             case NEW -> newObject(s, f, ((TypeInsnNode) insn).desc);
-            case NEWARRAY -> newPrimitiveArray(s, f, elementOf(((IntInsnNode) insn).operand));
+            case NEWARRAY -> newPrimitiveArray(s, f, ((IntInsnNode) insn).operand);
             case ANEWARRAY -> {
                 String element = ((TypeInsnNode) insn).desc;
                 newNestedArray(s, f, "[" + (element.startsWith("[") ? element : "L" + element + ";"), 1);
@@ -221,11 +233,13 @@ final class Interpreter {
             case ARRAYLENGTH -> {
                 RefValue array = f.popRef();
                 if (paths.checkNotNull(s, array)) {
-                    f.pushInt(lengthOf(s.deref(array)));
+                    f.pushInt(library.lengthOf(s.deref(array)));
                 }
             }
-            case IALOAD, LALOAD, AALOAD, BALOAD, CALOAD, SALOAD -> loadElement(s, f);
-            case IASTORE, LASTORE, AASTORE, BASTORE, CASTORE, SASTORE -> storeElement(s, f);
+            case IALOAD, LALOAD, AALOAD, BALOAD, CALOAD, SALOAD, FALOAD, DALOAD ->
+                     loadElement(s, f);
+            case IASTORE, LASTORE, AASTORE, BASTORE, CASTORE, SASTORE, FASTORE, DASTORE ->
+                     storeElement(s, f);
 
             case CHECKCAST -> {
                 RefValue ref = f.peekRef(0);
@@ -241,6 +255,7 @@ final class Interpreter {
                 f.pushInt(bits.intConst(holds ? 1 : 0));
             }
             case MONITORENTER, MONITOREXIT -> paths.checkNotNull(s, f.popRef());
+            // Comparisons and conversions to integers would let unknown values affect the path.
             default -> throw new UnsupportedFeatureException("floating-point arithmetic");
         }
     }
@@ -256,9 +271,16 @@ final class Interpreter {
             f.push(s.allocate(new Opaque("java/lang/String")));
         } else if (constant instanceof Type) {
             f.push(s.allocate(new Opaque("java/lang/Class")));
+        } else if (constant instanceof Float || constant instanceof Double) {
+            f.push(UnknownValue.floatingPoint(constant instanceof Double ? 2 : 1));
         } else {
-            throw new UnsupportedFeatureException("floating-point arithmetic");
+            throw new UnsupportedFeatureException("method handle constants");
         }
+    }
+
+    private static void replaceWithFloat(Frame f, int operands, int words) {
+        f.popMany(operands);
+        f.push(UnknownValue.floatingPoint(words));
     }
 
     /** Implements the {@code dup} family: copies the top words below the words under them. */
@@ -431,7 +453,8 @@ final class Interpreter {
         return switch (descriptor.charAt(0)) {
             case 'Z', 'B', 'C', 'S', 'I' -> new IntValue(bits.intConst(0));
             case 'J' -> new LongValue(bits.constant(0, Long.SIZE));
-            case 'F', 'D' -> throw new UnsupportedFeatureException("floating-point arithmetic");
+            case 'F' -> UnknownValue.floatingPoint(1);
+            case 'D' -> UnknownValue.floatingPoint(2);
             default -> RefValue.NULL;
         };
     }
@@ -495,18 +518,23 @@ final class Interpreter {
             case T_SHORT -> 'S';
             case T_INT -> 'I';
             case T_LONG -> 'J';
-            default -> throw new UnsupportedFeatureException("floating-point arrays");
+            case T_FLOAT -> 'F';
+            case T_DOUBLE -> 'D';
+            default -> throw new IllegalArgumentException("array type " + newArrayOperand);
         };
     }
 
-    private void newPrimitiveArray(State s, Frame f, char element) {
+    private void newPrimitiveArray(State s, Frame f, int typeOperand) {
         BoolExpr negative = bits.less(f.peekInt(0), bits.intConst(0));
         if (paths.check(s, negative, NEGATIVE_ARRAY_SIZE)) {
-            f.push(s.allocate(emptyArray(element, f.popInt())));
+            f.push(s.allocate(emptyArray(elementOf(typeOperand), f.popInt())));
         }
     }
 
-    private PrimitiveArray emptyArray(char element, BitVecExpr length) {
+    private HeapObject emptyArray(char element, BitVecExpr length) {
+        if (element == 'F' || element == 'D') {
+            return new FloatingPointArray("[" + element, length);
+        }
         return new PrimitiveArray(
                 element, length, bits.zeroArray(PrimitiveArray.elementBits(element)));
     }
@@ -548,12 +576,6 @@ final class Interpreter {
         return s.allocate(new ReferenceArray(type, elements));
     }
 
-    private BitVecExpr lengthOf(HeapObject array) {
-        return array instanceof PrimitiveArray primitive
-                ? primitive.length()
-                : bits.intConst(((ReferenceArray) array).elements().size());
-    }
-
     private void loadElement(State s, Frame f) {
         RefValue ref = f.peekRef(1);
         if (!checkAccess(s, f, ref, 0)) {
@@ -575,6 +597,9 @@ final class Interpreter {
             } else {
                 f.pushInt(bits.resize(element, Integer.SIZE, primitive.element() != 'C'));
             }
+        } else if (array instanceof FloatingPointArray floating) {
+            f.popMany(2);
+            f.push(UnknownValue.floatingPoint(floating.elementWords()));
         } else if (paths.concretize(s, 0)) {
             int index = (int) BitVectors.valueOf(f.popInt());
             f.popRef();
@@ -598,13 +623,15 @@ final class Interpreter {
             BitVecExpr index = f.popInt();
             f.popRef();
             s.update(ref, primitive.withContents(bits.store(primitive.contents(), index, element)));
+        } else if (array instanceof FloatingPointArray) {
+            f.popMany(3);
         } else if (paths.concretize(s, 1)) {
             ReferenceArray references = (ReferenceArray) array;
-            RefValue value = f.popRef();
+            Value value = f.pop();
             int index = (int) BitVectors.valueOf(f.popInt());
             f.popRef();
-            if (!value.isNull()
-                    && !program.isSubtype("[" + descriptor(s.deref(value).type()), references.type())) {
+            if (value instanceof RefValue element && !element.isNull() && !program.isSubtype(
+                    "[" + descriptor(s.deref(element).type()), references.type())) {
                 paths.raise(s, "java/lang/ArrayStoreException");
             } else {
                 s.update(ref, references.with(index, value));
@@ -619,6 +646,6 @@ final class Interpreter {
     /** Null and bounds check for the array access whose index is at the given stack depth. */
     private boolean checkAccess(State s, Frame f, RefValue ref, int indexDepth) {
         return paths.checkNotNull(s, ref)
-                && paths.checkIndex(s, f.peekInt(indexDepth), lengthOf(s.deref(ref)));
+                && paths.checkIndex(s, f.peekInt(indexDepth), library.lengthOf(s.deref(ref)));
     }
 }

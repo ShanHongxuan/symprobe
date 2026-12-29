@@ -26,6 +26,23 @@ sealed interface Value {
         }
     }
 
+    /**
+     * A value that is not modelled: a floating-point number or some library object. It may be copied
+     * and stored, but a path that depends on it is abandoned.
+     *
+     * @param reason the unsupported feature it stems from
+     */
+    record UnknownValue(int words, boolean isReference, String reason) implements Value {
+        static UnknownValue reference(String reason) {
+            return new UnknownValue(1, true, reason);
+        }
+
+        /** A {@code float} or, with two words, a {@code double}. */
+        static UnknownValue floatingPoint(int words) {
+            return new UnknownValue(words, false, "floating-point arithmetic");
+        }
+    }
+
     /** A heap address, or null for address 0. */
     record RefValue(int address) implements Value {
         static final RefValue NULL = new RefValue(0);

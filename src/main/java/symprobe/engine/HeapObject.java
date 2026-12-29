@@ -45,8 +45,15 @@ sealed interface HeapObject {
                 case 'C', 'S' -> Short.SIZE;
                 case 'I' -> Integer.SIZE;
                 case 'J' -> Long.SIZE;
-                default -> throw new UnsupportedFeatureException("floating-point arrays");
+                default -> throw new IllegalArgumentException("element type " + element);
             };
+        }
+    }
+
+    /** A {@code float[]} or {@code double[]}; only its length is tracked. */
+    record FloatingPointArray(String type, BitVecExpr length) implements HeapObject {
+        int elementWords() {
+            return type.equals("[D") ? 2 : 1;
         }
     }
 

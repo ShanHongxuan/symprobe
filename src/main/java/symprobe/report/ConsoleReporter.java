@@ -6,6 +6,7 @@ import org.objectweb.asm.Type;
 import symprobe.engine.EntryPoint.Skipped;
 import symprobe.engine.Exploration.Statistics;
 import symprobe.engine.PathCase;
+import symprobe.engine.PathCase.NotPredicted;
 import symprobe.engine.PathCase.Returns;
 import symprobe.engine.PathCase.SomeObject;
 import symprobe.engine.PathCase.Throws;
@@ -75,6 +76,9 @@ public final class ConsoleReporter {
             return "returns";
         }
         Object value = ((Returns) testCase.prediction()).value();
+        if (value instanceof NotPredicted) {
+            return "returns a value that is not modelled";
+        }
         return value instanceof SomeObject ? "an object" : JavaSource.expression(value);
     }
 

@@ -12,11 +12,14 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
+import symprobe.engine.HeapObject.FloatingPointArray;
 import symprobe.engine.HeapObject.Instance;
 import symprobe.engine.HeapObject.Opaque;
 import symprobe.engine.HeapObject.PrimitiveArray;
 import symprobe.engine.HeapObject.ReferenceArray;
+import symprobe.engine.Value.IntValue;
 import symprobe.engine.Value.RefValue;
+import symprobe.engine.Value.UnknownValue;
 import symprobe.program.MethodCode;
 import symprobe.program.ProgramModel;
 import symprobe.program.ProgramModel.ResolvedField;
@@ -81,13 +84,28 @@ final class LibraryModels {
             s.statics.put(field.key(), stream);
             return stream;
         }
-        throw new UnsupportedFeatureException("static field " + field.key().replace('/', '.'));
+        if (field.owner().name.equals("java/lang/Boolean") && !field.node().name.equals("TYPE")) {
+            BitVecExpr content = bits.intConst(field.node().name.equals("TRUE") ? 1 : 0);
+            RefValue box = s.allocate(new Instance("java/lang/Boolean",
+                    Map.of("java/lang/Boolean.value", new IntValue(content))));
+            s.statics.put(field.key(), box);
+            return box;
+        }
+        String reason = "static field " + field.key().replace('/', '.');
+        String descriptor = field.node().desc;
+        int words = descriptor.equals("J") || descriptor.equals("D") ? 2 : 1;
+        return new UnknownValue(words, descriptor.length() > 1, reason);
     }
 
-    /** Models string concatenation; lambdas are not supported. */
+    /** Models string concatenation; lambdas can be created but not called. */
     void invokeDynamic(State s, Frame f, InvokeDynamicInsnNode insn) {
         if (!insn.bsm.getOwner().equals("java/lang/invoke/StringConcatFactory")) {
-            throw new UnsupportedFeatureException("lambdas and generated record methods");
+            if (insn.bsm.getOwner().equals("java/lang/invoke/LambdaMetafactory")) {
+                f.popMany(Type.getArgumentTypes(insn.desc).length);
+                f.push(UnknownValue.reference("lambdas and method references"));
+                return;
+            }
+            throw new UnsupportedFeatureException("generated record methods");
         }
         rejectCustomToString(s, f.popMany(Type.getArgumentTypes(insn.desc).length));
         f.push(s.allocate(new Opaque(STRING)));
@@ -144,7 +162,8 @@ final class LibraryModels {
     /** Converting an object to a string would run code that is not visible to the analysis. */
     private static void rejectCustomToString(State s, List<Value> arguments) {
         for (Value argument : arguments) {
-            if (argument instanceof RefValue ref && !ref.isNull()
+            boolean unknown = argument instanceof UnknownValue u && u.isReference();
+            if (unknown || argument instanceof RefValue ref && !ref.isNull()
                     && !hasUnknownIdentity(s.deref(ref))) {
                 throw new UnsupportedFeatureException("string conversion of objects");
             }
@@ -163,6 +182,16 @@ final class LibraryModels {
     private boolean invokeStatic(State s, Frame f, MethodInsnNode insn, int parameters) {
         switch (insn.owner + "." + insn.name) {
             case "java/lang/System.arraycopy" -> arrayCopy(s, f);
+            case "java/lang/reflect/Array.getLength" -> {
+                RefValue array = f.peekRef(0);
+                if (!paths.checkNotNull(s, array)) {
+                    return true;
+                } else if (!s.deref(array).type().startsWith("[")) {
+                    return false;
+                }
+                f.popRef();
+                f.pushInt(lengthOf(s.deref(array)));
+            }
             case "java/util/Objects.checkIndex", "jdk/internal/util/Preconditions.checkIndex" -> {
                 if (!insn.desc.startsWith("(II")) {
                     return false;
@@ -176,11 +205,17 @@ final class LibraryModels {
                 copyReferences(s, f);
             }
             default -> {
-                if (parameters != 1) {
+                Type result = Type.getReturnType(insn.desc);
+                if (insn.owner.equals("java/lang/Math")
+                        && (result == Type.DOUBLE_TYPE || result == Type.FLOAT_TYPE)) {
+                    f.popMany(parameters);
+                    f.push(UnknownValue.floatingPoint(result.getSize()));
+                    return true;
+                } else if (parameters != 1) {
                     return false;
                 }
                 boolean primitive = Type.getArgumentTypes(insn.desc)[0].getSort() < Type.ARRAY;
-                boolean toText = Type.getReturnType(insn.desc).getInternalName().equals(STRING);
+                boolean toText = result.getInternalName().equals(STRING);
                 if (primitive && BOXES.contains(insn.owner) && insn.name.equals("valueOf")) {
                     f.push(s.allocate(
                             new Instance(insn.owner, Map.of(insn.owner + ".value", f.pop()))));
@@ -238,8 +273,8 @@ final class LibraryModels {
         HeapObject from = s.deref(source);
         HeapObject to = s.deref(target);
         BoolExpr outside = bits.or(
-                outsideRange(f.peekInt(3), f.peekInt(0), from),
-                outsideRange(f.peekInt(1), f.peekInt(0), to));
+                outsideRange(f.peekInt(3), f.peekInt(0), lengthOf(from)),
+                outsideRange(f.peekInt(1), f.peekInt(0), lengthOf(to)));
         if (!paths.check(s, outside, "java/lang/ArrayIndexOutOfBoundsException")
                 || !paths.concretize(s, 0)) {
             return;
@@ -269,18 +304,25 @@ final class LibraryModels {
                 elements.set(targetStart + i, source1.elements().get(sourceStart + i));
             }
             s.update(target, new ReferenceArray(target1.type(), elements));
-        } else {
+        } else if (!(from instanceof FloatingPointArray) || !from.type().equals(to.type())) {
             throw new UnsupportedFeatureException("copying between different array types");
         }
         f.popMany(5);
     }
 
+    /** The length of an array of any kind. */
+    BitVecExpr lengthOf(HeapObject array) {
+        if (array instanceof PrimitiveArray primitive) {
+            return primitive.length();
+        } else if (array instanceof FloatingPointArray floating) {
+            return floating.length();
+        }
+        return bits.intConst(((ReferenceArray) array).elements().size());
+    }
+
     /** Whether {@code start .. start + count - 1} is not a valid range; immune to overflow. */
-    private BoolExpr outsideRange(BitVecExpr start, BitVecExpr count, HeapObject array) {
+    private BoolExpr outsideRange(BitVecExpr start, BitVecExpr count, BitVecExpr length) {
         BitVecExpr zero = bits.intConst(0);
-        BitVecExpr length = array instanceof PrimitiveArray primitive
-                ? primitive.length()
-                : bits.intConst(((ReferenceArray) array).elements().size());
         BitVecExpr end = bits.add(
                 bits.resize(start, Long.SIZE, true), bits.resize(count, Long.SIZE, true));
         return bits.or(bits.less(start, zero), bits.less(count, zero),

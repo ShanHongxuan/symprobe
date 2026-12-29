@@ -10,6 +10,7 @@ import java.util.function.UnaryOperator;
 import symprobe.engine.Value.IntValue;
 import symprobe.engine.Value.LongValue;
 import symprobe.engine.Value.RefValue;
+import symprobe.engine.Value.UnknownValue;
 import symprobe.program.MethodCode;
 
 /** One activation of a method. */
@@ -85,15 +86,15 @@ final class Frame {
     }
 
     BitVecExpr popInt() {
-        return ((IntValue) pop()).expr();
+        return known(IntValue.class, pop()).expr();
     }
 
     BitVecExpr popLong() {
-        return ((LongValue) pop()).expr();
+        return known(LongValue.class, pop()).expr();
     }
 
     RefValue popRef() {
-        return (RefValue) pop();
+        return known(RefValue.class, pop());
     }
 
     /** Pops the given number of values and returns them in the order in which they were pushed. */
@@ -123,11 +124,23 @@ final class Frame {
     }
 
     BitVecExpr peekInt(int depth) {
-        return ((IntValue) peek(depth)).expr();
+        return known(IntValue.class, peek(depth)).expr();
     }
 
     RefValue peekRef(int depth) {
-        return (RefValue) peek(depth);
+        return known(RefValue.class, peek(depth));
+    }
+
+    /** Every use of an operand passes through here, so unknown values cannot be used by accident. */
+    private static <T extends Value> T known(Class<T> type, Value value) {
+        if (value instanceof UnknownValue unknown) {
+            throw new UnsupportedFeatureException(unknown.reason());
+        }
+        return type.cast(value);
+    }
+
+    BitVecExpr peekLong(int depth) {
+        return known(LongValue.class, peek(depth)).expr();
     }
 
     void replace(int depth, Value value) {

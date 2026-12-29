@@ -21,6 +21,7 @@ import java.util.concurrent.TimeoutException;
 import symprobe.engine.EntryPoint;
 import symprobe.engine.PathCase;
 import symprobe.engine.PathCase.Diverges;
+import symprobe.engine.PathCase.NotPredicted;
 import symprobe.engine.PathCase.Returns;
 import symprobe.engine.PathCase.SomeObject;
 import symprobe.engine.PathCase.Throws;
@@ -132,7 +133,7 @@ public final class Replayer implements AutoCloseable {
             agrees = kind.equals("returned");
             if (agrees && expected instanceof SomeObject) {
                 agrees = !answer.has("value") || !answer.get("value").isJsonNull();
-            } else if (agrees) {
+            } else if (agrees && !(expected instanceof NotPredicted)) {
                 agrees = answer.has("value")
                         && (expected == null
                                 ? answer.get("value").isJsonNull()
