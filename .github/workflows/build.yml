@@ -1,0 +1,32 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        java: [17, 21]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: gradle
+      - run: ./gradlew build
+      - name: Analyse the examples
+        run: |
+          status=0
+          java -jar build/libs/symprobe.jar examples/demo -t generated --sarif generated/bugs.sarif || status=$?
+          test "$status" -eq 1 # the examples contain bugs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-tests-java-${{ matrix.java }}
+          path: generated
